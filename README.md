@@ -21,10 +21,10 @@ setiap pengguna memakai **Gemini API key** miliknya sendiri.
 | Versi | Folder | Keterangan |
 |---|---|---|
 | **Standar** | root repositori | Pengingat lewat notifikasi Chrome saja. Tidak butuh layanan pihak ketiga selain Gemini API. |
-| **WhatsApp (Fonnte)** | [`versi-whatsapp-fonnte/`](versi-whatsapp-fonnte/) | Tambahan pengingat WhatsApp lewat [Fonnte](https://fonnte.com) dengan device milik sendiri, plus server Google Apps Script opsional. |
+| **WhatsApp (Fonnte)** | [`versi-whatsapp-fonnte/`](https://github.com/altaf-husain/Maganghub-Assistant_WA-Version) | Tambahan pengingat WhatsApp lewat [Fonnte](https://fonnte.com) dengan device milik sendiri, plus server Google Apps Script opsional. |
 
 Panduan di bawah untuk **versi standar**. Untuk versi WhatsApp, lihat
-[versi-whatsapp-fonnte/README.md]([versi-whatsapp-fonnte/README.md](https://github.com/altaf-husain/Maganghub-Assistant_WA-Version)).
+[versi-whatsapp-fonnte/README.md](https://github.com/altaf-husain/Maganghub-Assistant_WA-Version).
 
 ---
 
