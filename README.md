@@ -3,16 +3,16 @@
 Ekstensi Chrome (Manifest V3) untuk membantu peserta magang mengisi **laporan harian MagangHub**
 (monev.maganghub.kemnaker.go.id) dengan bantuan **Google Gemini API**.
 
-- ✍️ **Auto-fill laporan dengan AI.** Tulis poin aktivitas singkat. Ekstensi memanggil Gemini API untuk menyusun
+- **Auto-fill laporan dengan AI.** Tulis poin aktivitas singkat. Ekstensi memanggil Gemini API untuk menyusun
   field **Uraian aktivitas**, **Pembelajaran**, dan **Kendala**, lalu content script mengisinya ke form MagangHub.
-- ⏰ **Alarm Otomatis.** Notifikasi Chrome (`chrome.alarms` + `chrome.notifications`) pada jam dan hari yang
+- **Alarm Otomatis.** Notifikasi Chrome (`chrome.alarms` + `chrome.notifications`) pada jam dan hari yang
   kamu atur, hanya jika status absen hari itu belum tercatat.
-- ✅ **Status absen harian.** Tercatat otomatis saat laporan diisi/dikirim, dan bisa diubah manual dari popup.
+- **Status absen harian.** Tercatat otomatis saat laporan diisi/dikirim, dan bisa diubah manual dari popup.
 
 Semua konfigurasi dilakukan sendiri oleh pengguna. Tidak ada backend atau akun dari pembuat ekstensi;
 setiap pengguna memakai **Gemini API key** miliknya sendiri.
 
-> ⚠️ Proyek pribadi, **bukan** aplikasi resmi Kemnaker/MagangHub. Selalu periksa hasil generate AI sebelum submit.
+> Proyek pribadi, **bukan** aplikasi resmi Kemnaker/MagangHub. Selalu periksa hasil generate AI sebelum submit.
 
 ---
 
@@ -24,7 +24,7 @@ setiap pengguna memakai **Gemini API key** miliknya sendiri.
 | **WhatsApp (Fonnte)** | [`versi-whatsapp-fonnte/`](versi-whatsapp-fonnte/) | Tambahan pengingat WhatsApp lewat [Fonnte](https://fonnte.com) dengan device milik sendiri, plus server Google Apps Script opsional. |
 
 Panduan di bawah untuk **versi standar**. Untuk versi WhatsApp, lihat
-[versi-whatsapp-fonnte/README.md](versi-whatsapp-fonnte/README.md).
+[versi-whatsapp-fonnte/README.md]([versi-whatsapp-fonnte/README.md](https://github.com/altaf-husain/Maganghub-Assistant_WA-Version)).
 
 ---
 
