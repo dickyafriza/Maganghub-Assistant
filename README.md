@@ -46,10 +46,11 @@ Panduan di bawah untuk **versi standar**. Untuk versi WhatsApp, lihat
 
 1. Popup mengirim pesan `GET_DATE` ke content script untuk memastikan tab aktif adalah form MagangHub.
 2. Popup memanggil endpoint `generateContent` Gemini API dengan `responseSchema` JSON (`activity`, `lesson`, `obstacle`).
-3. Model dipilih otomatis dari daftar kandidat (`gemini-flash-lite-latest`, `gemini-2.5-flash-lite`,
-   `gemini-flash-latest`, `gemini-2.5-flash`). Model yang terakhir sukses didahulukan; model yang terkena
-   rate limit / quota / error dilewati sementara. Jika model pertama lambat, model berikutnya dijalankan paralel
-   (*hedged request*) dan respons tercepat yang dipakai.
+3. Model dipilih otomatis dari daftar model Gemini Flash/Flash-Lite yang tersedia di API key pengguna melalui
+   `GET /v1beta/models` (prioritas `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3-flash-preview`, alias
+   `gemini-flash-lite-latest` / `gemini-flash-latest`, dengan fallback `gemini-2.5-flash-lite`). Model yang terakhir
+   sukses didahulukan; model yang terkena rate limit / quota / error dilewati sementara. Jika model pertama lambat,
+   model berikutnya dijalankan paralel (*hedged request*) dan respons tercepat yang dipakai.
 4. Hasil dikirim ke content script (`FILL_FORM`), yang mengisi `<textarea>` memakai native value setter dan
    men-dispatch event `input`/`change` agar terbaca oleh framework halaman. Field yang sudah berisi tidak ditimpa.
 5. Service worker menyimpan `lastAbsenDate` dan memasang alarm harian `alarm_HH:MM` (periode 1440 menit)

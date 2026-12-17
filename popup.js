@@ -1,8 +1,14 @@
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-// Model bawaan: varian "lite" paling cepat untuk teks pendek seperti laporan harian
-const DEFAULT_MODEL = 'gemini-flash-lite-latest';
-// Urutan model yang dicoba; model yang terakhir berhasil otomatis didahulukan
-const CANDIDATE_MODELS = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+// Urutan model bawaan (Gemini 3/3.1 diprioritaskan); daftar aktual diperbarui otomatis dari API models
+const CANDIDATE_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash',
+  'gemini-3-flash-preview',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
+  'gemini-2.5-flash-lite'
+];
+const HEALTH_VERSION = 2;
 const REQUEST_TIMEOUT_MS = 30000; // Satu permintaan dianggap macet jika lebih dari ini
 const HEDGE_DELAY_MS = 7000;      // Belum ada jawaban? Model berikutnya ikut dijalankan bersamaan
 const TOTAL_TIMEOUT_MS = 60000;   // Batas seluruh proses pembuatan laporan
@@ -10,9 +16,10 @@ const DEFAULT_EXPECTED_MS = 8000; // Perkiraan lama proses sebelum ada riwayat (
 
 // Lama sebuah model dilewati setelah gagal, supaya percobaan berikutnya langsung ke model yang sehat
 const SKIP_MS = {
-  quota: 6 * 3600000,   // Kuota harian habis
+  quota: 6 * 3600000,     // Kuota harian habis
+  rateLimit: 2 * 60000,   // Batas permintaan per menit
   notFound: 24 * 3600000, // Model tidak tersedia untuk API key ini
-  busy: 10 * 60000      // Sibuk, macet, atau error server
+  busy: 10 * 60000        // Sibuk, macet, atau error server
 };
 
 // Dilempar saat user menekan tombol refresh (bukan error yang perlu ditampilkan)
@@ -62,35 +69,100 @@ async function readGeminiError(response) {
   }
 }
 
+// Pilih & urutkan model teks Gemini Flash/Flash-Lite yang mendukung generateContent.
+// Prioritas: Gemini 3+ terbaru -> alias -latest -> fallback gemini-2.5-flash-lite.
+function selectCandidateModels(apiModels) {
+  const rawIds = (apiModels || [])
+    .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+    .map(m => (m.name || '').replace(/^models\//, ''))
+    .filter(id => {
+      if (!/^gemini-/i.test(id) || !/flash/i.test(id)) return false;
+      if (/(?:tts|image|audio|live|computer-use|robotics|embedding|customtools|thinking-exp|exp-)/i.test(id)) return false;
+      if (/^gemini-(?:1\.|2\.0)/i.test(id)) return false;
+      if (/^gemini-2\.5-flash(?!-lite)/i.test(id)) return false;
+      return true;
+    });
+
+  const uniqueIds = Array.from(new Set(rawIds));
+  const nonDatedSet = new Set(uniqueIds.filter(id => !/-(?:\d{2}-\d{4}|\d{3})$/.test(id)));
+  const filtered = uniqueIds.filter(id => {
+    const base = id.replace(/-(?:\d{2}-\d{4}|\d{3})$/, '');
+    return base === id || !nonDatedSet.has(base);
+  });
+
+  function scoreModel(id) {
+    const verMatch = id.match(/^gemini-(\d+)(?:\.(\d+))?-/i);
+    const major = verMatch ? Number(verMatch[1]) : 0;
+    const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
+    const isLatest = /-latest$/i.test(id);
+    const isLite = /flash-lite/i.test(id);
+    const isPreview = /-preview(?:-\d{2}-\d{4})?$/i.test(id);
+    const isDated = /-(?:\d{2}-\d{4}|\d{3})$/.test(id);
+
+    // Tier: 0 = Gemini 3+, 1 = alias -latest, 2 = fallback 2.5-flash-lite
+    const tier = major >= 3 ? 0 : (isLatest ? 1 : 2);
+    return [tier, -major, -minor, isLite ? 0 : 1, isPreview ? 1 : 0, isDated ? 1 : 0, id];
+  }
+
+  filtered.sort((a, b) => {
+    const sa = scoreModel(a);
+    const sb = scoreModel(b);
+    for (let i = 0; i < sa.length; i++) {
+      if (sa[i] < sb[i]) return -1;
+      if (sa[i] > sb[i]) return 1;
+    }
+    return 0;
+  });
+
+  return filtered.slice(0, 6);
+}
+
+async function fetchAvailableModels(apiKey) {
+  const response = await fetch(`${GEMINI_BASE_URL}?pageSize=200`, {
+    headers: { 'x-goog-api-key': apiKey }
+  });
+  if (!response.ok) return { response: response, models: [] };
+  const data = await response.json();
+  return { response: response, models: selectCandidateModels(data.models || []) };
+}
+
 // Urutan model untuk satu proses: model yang terakhir berhasil, lalu sisanya.
 // Model yang baru saja gagal ditaruh paling belakang.
-// health: { preferredModel, models: { [nama]: { skipUntil } } }
+// health: { preferredModel, models: { [nama]: { skipUntil } }, discoveredModels: [] }
 function orderModels(health, now) {
+  const pool = (health.discoveredModels && health.discoveredModels.length)
+    ? health.discoveredModels
+    : CANDIDATE_MODELS;
   const list = [];
-  const add = (m) => { if (CANDIDATE_MODELS.includes(m) && !list.includes(m)) list.push(m); };
+  const add = (m) => { if (pool.includes(m) && !list.includes(m)) list.push(m); };
   add(health.preferredModel);
-  CANDIDATE_MODELS.forEach(add);
+  pool.forEach(add);
 
   const skipped = (m) => ((health.models[m] || {}).skipUntil || 0) > now;
   return list.filter(m => !skipped(m)).concat(list.filter(skipped));
 }
 
-function buildRequestBody(promptData, withThinkingOff) {
+function buildRequestBody(promptData, withThinkingOff, model) {
   const generationConfig = {
     temperature: 0.7,
     responseMimeType: 'application/json',
     responseSchema: REPORT_SCHEMA
   };
   // Laporan pendek tidak butuh "berpikir" panjang; mematikannya membuat jawaban jauh lebih cepat
-  if (withThinkingOff) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  if (withThinkingOff) {
+    generationConfig.thinkingConfig = /^gemini-([3-9]|\d{2,})/.test(model || '')
+      ? { thinkingLevel: 'minimal' }
+      : { thinkingBudget: 0 };
+  }
   return JSON.stringify({ contents: [{ role: 'user', parts: [{ text: buildPrompt(promptData) }] }], generationConfig });
 }
 
 function parseReport(data) {
   const candidate = data.candidates && data.candidates[0];
-  const text = candidate && candidate.content && candidate.content.parts
-    ? candidate.content.parts.map(p => p.text || '').join('')
+  const rawText = candidate && candidate.content && candidate.content.parts
+    ? candidate.content.parts.filter(p => !p.thought).map(p => p.text || '').join('')
     : '';
+  const text = rawText.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
   if (!text) {
     const reason = (candidate && candidate.finishReason) || (data.promptFeedback && data.promptFeedback.blockReason);
     throw new Error('AI tidak mengembalikan teks' + (reason ? ` (${reason})` : ''));
@@ -108,6 +180,7 @@ function generateReport(apiKey, promptData, health, onStatus, cancelSignal) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     const models = orderModels(health, startedAt);
+    const tried = [];
     const controllers = [];
     let next = 0;
     let running = 0;
@@ -139,11 +212,12 @@ function generateReport(apiKey, promptData, health, onStatus, cancelSignal) {
       clearTimeout(hedgeTimer);
       if (next >= models.length) {
         if (running === 0) {
-          finish(reject, new Error(`Semua model AI sedang gagal merespons (terakhir: ${lastError}) Coba lagi beberapa menit lagi.`));
+          finish(reject, new Error(`Semua model AI sedang gagal merespons [${tried.join(', ')}] (terakhir: ${lastError}) Coba lagi beberapa menit lagi.`));
         }
         return;
       }
       const model = models[next++];
+      tried.push(model);
       if (onStatus) onStatus(reason ? `${reason} Mencoba model ${model}...` : `AI sedang menulis laporan (${model})...`);
       running++;
       // attempt() mengembalikan alasan gagal (string), atau kosong jika proses sudah selesai
@@ -164,7 +238,7 @@ function generateReport(apiKey, promptData, health, onStatus, cancelSignal) {
         const response = await fetch(`${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          body: buildRequestBody(promptData, withThinkingOff),
+          body: buildRequestBody(promptData, withThinkingOff, model),
           signal: controller.signal
         });
         if (settled) return;
@@ -208,7 +282,7 @@ function generateReport(apiKey, promptData, health, onStatus, cancelSignal) {
           return `Model ${model} tidak tersedia.`;
         }
         if (response.status === 429) {
-          markFailed(model, /quota|exhaust|per day|limit/i.test(message) ? 'quota' : 'busy');
+          markFailed(model, /per day|daily/i.test(message) ? 'quota' : 'rateLimit');
           return `Kuota model ${model} habis/sibuk.`;
         }
         markFailed(model, 'busy');
@@ -451,7 +525,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // Riwayat kecepatan model: model tercepat yang berhasil didahulukan, model yang gagal dilewati
-  let aiHealth = { preferredModel: null, models: {}, avgMs: DEFAULT_EXPECTED_MS };
+  let aiHealth = { version: HEALTH_VERSION, preferredModel: null, models: {}, discoveredModels: [], avgMs: DEFAULT_EXPECTED_MS };
   function saveAiHealth() {
     chrome.storage.local.set({ aiHealth: aiHealth });
   }
@@ -462,19 +536,27 @@ document.addEventListener('DOMContentLoaded', () => {
   const refreshBtn = document.getElementById('refreshBtn');
   let currentJob = null; // AbortController proses "Buat & Isi Laporan" yang sedang berjalan
 
-  function refreshPopup(wasRunning) {
+  function refreshPopup(wasRunning, resetSkips) {
     if (currentJob) currentJob.abort();
     currentJob = null;
     stopProgress(false);
+    if (resetSkips) {
+      Object.keys(aiHealth.models).forEach((m) => {
+        if (aiHealth.models[m]) delete aiHealth.models[m].skipUntil;
+      });
+      saveAiHealth();
+    }
     const apiKey = apiKeyInput.value.trim();
     forceFillBtn.disabled = !apiKey;
     if (!apiKey) return;
 
-    // "Pemanasan" koneksi ke Gemini tanpa memakai kuota (hanya membaca info model)
-    const model = orderModels(aiHealth, Date.now())[0];
-    fetch(`${GEMINI_BASE_URL}/${encodeURIComponent(model)}`, { headers: { 'x-goog-api-key': apiKey } })
-      .then((response) => {
-        if (response.status === 400 || response.status === 401 || response.status === 403) {
+    // "Pemanasan" koneksi ke Gemini & perbarui daftar model yang tersedia tanpa memakai kuota
+    fetchAvailableModels(apiKey)
+      .then(({ response, models }) => {
+        if (response.ok && models.length) {
+          aiHealth.discoveredModels = models;
+          saveAiHealth();
+        } else if (response.status === 400 || response.status === 401 || response.status === 403) {
           showStatus('API key Gemini tidak valid. Periksa di ⚙ Pengaturan Gemini API.', 'error');
         }
       })
@@ -496,13 +578,20 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshBtn.addEventListener('click', (event) => {
     event.preventDefault(); // Tombol berada di dalam <summary>, jangan buka/tutup panel
     event.stopPropagation();
-    refreshPopup(!!currentJob);
+    refreshPopup(!!currentJob, true);
   });
 
   // Load konfigurasi yang tersimpan
   chrome.storage.local.get(['geminiApiKey', 'aiHealth'], (result) => {
     if (result.geminiApiKey) apiKeyInput.value = result.geminiApiKey;
-    if (result.aiHealth) aiHealth = Object.assign(aiHealth, result.aiHealth);
+    if (result.aiHealth) {
+      if (result.aiHealth.version === HEALTH_VERSION) {
+        aiHealth = Object.assign(aiHealth, result.aiHealth);
+      } else {
+        if (result.aiHealth.avgMs) aiHealth.avgMs = result.aiHealth.avgMs;
+        saveAiHealth();
+      }
+    }
     updateApiSettingsState(!!result.geminiApiKey);
     if (result.geminiApiKey) {
       refreshPopup(false); // Refresh otomatis setiap popup dibuka
@@ -530,15 +619,23 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!apiKey) return showStatus('Harap isi Gemini API Key!', 'error');
 
     showStatus('Menguji koneksi...', 'info');
-    chrome.storage.local.set({ geminiApiKey: apiKey }, async () => {
+    aiHealth.preferredModel = null;
+    aiHealth.models = {};
+    aiHealth.discoveredModels = [];
+    chrome.storage.local.set({ geminiApiKey: apiKey, aiHealth: aiHealth }, async () => {
       forceFillBtn.disabled = false;
       updateApiSettingsState(true);
       try {
-        const response = await fetch(`${GEMINI_BASE_URL}/${encodeURIComponent(DEFAULT_MODEL)}`, {
-          headers: { 'x-goog-api-key': apiKey }
-        });
-        if (response.ok) showStatus('Koneksi sukses! Gemini siap dipakai.', 'success');
-        else showStatus('Koneksi gagal: ' + (await readGeminiError(response)), 'error');
+        const { response, models } = await fetchAvailableModels(apiKey);
+        if (response.ok) {
+          if (models.length) {
+            aiHealth.discoveredModels = models;
+            saveAiHealth();
+          }
+          showStatus(`Koneksi sukses! Gemini siap dipakai (${models[0] || CANDIDATE_MODELS[0]}).`, 'success');
+        } else {
+          showStatus('Koneksi gagal: ' + (await readGeminiError(response)), 'error');
+        }
       } catch (error) { showStatus('Gagal menghubungi server Gemini.', 'error'); }
     });
   });
@@ -586,7 +683,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (fillRes.filled === 0) {
               return showStatus("Tidak ada kolom yang diisi (form tidak ditemukan atau sudah terisi).", "error");
             }
-            showStatus(`Berhasil mengisi ${fillRes.filled} kolom! Periksa dulu sebelum submit.`, "success");
+            showStatus(`Berhasil mengisi ${fillRes.filled} kolom (${result.model})! Periksa dulu sebelum submit.`, "success");
             valActivity.value = "";
             valLesson.value = "";
             valObstacle.value = "";
@@ -596,7 +693,7 @@ document.addEventListener('DOMContentLoaded', () => {
             chrome.runtime.sendMessage({ action: 'SET_ABSEN_STATUS', done: true }, (absenRes) => {
               if (chrome.runtime.lastError || !absenRes || !absenRes.success) return;
               renderAbsenStatus(true);
-              showStatus(`Berhasil mengisi ${fillRes.filled} kolom & ditandai sudah absen. Jangan lupa klik kirim di MagangHub!`, "success");
+              showStatus(`Berhasil mengisi ${fillRes.filled} kolom (${result.model}) & ditandai sudah absen. Jangan lupa klik kirim di MagangHub!`, "success");
             });
           });
         } catch (e) {
